@@ -1,0 +1,29 @@
+# Integration-test profile: in-memory H2 in PostgreSQL compatibility mode, so the same Flyway
+# migrations and the same Hibernate schema validation run as in production.
+spring:
+  datasource:
+    url: "jdbc:h2:mem:ledgertest;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;LOCK_TIMEOUT=20000"
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      maximum-pool-size: 24
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+app:
+  security:
+    jwt:
+      hmac-secret: "integration-test-secret-with-at-least-32-bytes"
+      issuer: helios-identity
+  outbox:
+    # The relay exists but never fires on its own; tests drive it explicitly.
+    relay-enabled: true
+    poll-interval-ms: 86400000
+    batch-size: 100
+
+logging:
+  level:
+    root: WARN
+    com.helios.ledger: WARN
