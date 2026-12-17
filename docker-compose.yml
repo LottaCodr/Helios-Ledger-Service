@@ -1,0 +1,36 @@
+# Local full stack: real PostgreSQL, the service, and a migration-managed schema.
+#   docker compose up --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ledger-service:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/ledger
+      DB_USERNAME: ledger
+      DB_PASSWORD: ledger
+      # Never use this secret outside a laptop; inject it from a secret manager in production.
+      JWT_HMAC_SECRET: local-development-only-secret-change-me-32-bytes
+      JWT_ISSUER: helios-identity
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 3s
+      retries: 10

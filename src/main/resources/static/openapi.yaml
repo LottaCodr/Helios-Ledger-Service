@@ -1,0 +1,448 @@
+openapi: 3.1.0
+info:
+  title: Helios Ledger API
+  version: 1.0.0
+  description: >
+    Double-entry ledger and money-movement API.
+
+    Amounts are always integer **minor units** (kobo, cents) together with an ISO-4217 currency
+    code; a string amount never crosses the wire. Every operation that moves money requires an
+    `Idempotency-Key` header. Errors are returned as RFC 9457 `application/problem+json` documents
+    carrying a stable, machine-readable `code` and the request `traceId`.
+  contact:
+    name: Helios Platform Engineering
+servers:
+  - url: http://localhost:8080
+    description: Local / docker-compose
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Accounts
+  - name: Money movement
+  - name: Journal
+
+paths:
+  /api/v1/accounts:
+    post:
+      tags: [Accounts]
+      summary: Open an account
+      description: Requires the `ledger:write` scope. New accounts start ACTIVE with a zero balance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAccountRequest'
+      responses:
+        '201':
+          description: Account created
+          headers:
+            Location:
+              schema: { type: string }
+              description: Relative URI of the new account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    get:
+      tags: [Accounts]
+      summary: List the caller's accounts
+      description: Requires `ledger:read`. Scoped to the tenant in the access token.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: status
+          in: query
+          schema: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+      responses:
+        '200':
+          description: A page of accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Account' } }
+                  page: { type: integer }
+                  size: { type: integer }
+                  totalElements: { type: integer, format: int64 }
+                  totalPages: { type: integer }
+                  hasNext: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/accounts/{accountId}:
+    get:
+      tags: [Accounts]
+      summary: Read one account
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/accounts/{accountId}/status:
+    patch:
+      tags: [Accounts]
+      summary: Change account status
+      description: >
+        Requires `ledger:admin`. `FROZEN` still accepts incoming money but blocks outgoing money;
+        `CLOSED` is terminal and only allowed while the balance is zero.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+      responses:
+        '200':
+          description: The updated account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/accounts/{accountId}/reconciliation:
+    get:
+      tags: [Journal]
+      summary: Reconcile an account against its journal
+      description: >
+        Compares the stored balance with the balance implied by the journal entries. `balanced=false`
+        means the account and the journal disagree and somebody must be paged.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Reconciliation report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reconciliation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/accounts/{accountId}/deposits:
+    post:
+      tags: [Money movement]
+      summary: Credit an account
+      description: Requires `ledger:write` and an `Idempotency-Key` header of at least 8 characters.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoneyMovementRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Movement' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/accounts/{accountId}/withdrawals:
+    post:
+      tags: [Money movement]
+      summary: Debit an account
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoneyMovementRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Movement' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/transfers:
+    post:
+      tags: [Money movement]
+      summary: Move money between two accounts of the same tenant and currency
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceAccountId, targetAccountId, amountMinor]
+              properties:
+                sourceAccountId: { type: string, format: uuid }
+                targetAccountId: { type: string, format: uuid }
+                amountMinor: { type: integer, format: int64, minimum: 1 }
+                description: { type: string, maxLength: 255 }
+      responses:
+        '201': { $ref: '#/components/responses/Movement' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/v1/accounts/{accountId}/entries:
+    get:
+      tags: [Journal]
+      summary: List journal entries of an account, newest first
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: A page of journal entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Entry' } }
+                  page: { type: integer }
+                  size: { type: integer }
+                  totalElements: { type: integer, format: int64 }
+                  totalPages: { type: integer }
+                  hasNext: { type: boolean }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/transactions/{transactionId}:
+    get:
+      tags: [Journal]
+      summary: Read a transaction with all of its journal legs
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The transaction
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Transaction' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        OAuth2 access token (HS256 in this deployment, asymmetric keys in the reference
+        production setup). Required `scope` values are documented per endpoint; the
+        `tenant_id` claim determines which ledger the caller may touch.
+
+  parameters:
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Client-generated key identifying the intent. Replaying it returns the original result
+        (`Idempotency-Replayed: true`); re-using it for a different intent is a 409.
+      schema: { type: string, minLength: 8, maxLength: 128 }
+
+  responses:
+    Movement:
+      description: The recorded movement
+      headers:
+        Location:
+          schema: { type: string }
+        Idempotency-Replayed:
+          schema: { type: boolean }
+          description: '`true` when this response replays an earlier request'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Movement' }
+    BadRequest:
+      description: Malformed request, failed validation, or a missing Idempotency-Key
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Missing or invalid access token
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: The token lacks the required scope or the tenant claim
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: No such resource for this tenant
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: >
+        A business rule blocks the request: `INSUFFICIENT_FUNDS`, `ACCOUNT_NOT_ACTIVE`,
+        `ACCOUNT_BALANCE_NOT_ZERO`, `ACCOUNT_TERMINAL_STATE`, `IDEMPOTENCY_KEY_REUSED`,
+        `IDEMPOTENCY_REQUEST_IN_PROGRESS`, `CONCURRENT_MODIFICATION`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: Semantically invalid request (`CURRENCY_MISMATCH`, `SAME_ACCOUNT_TRANSFER`, `INVALID_AMOUNT`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    OpenAccountRequest:
+      type: object
+      required: [ownerReference, currency]
+      properties:
+        ownerReference:
+          type: string
+          maxLength: 128
+          example: customer-8f21
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: NGN
+
+    MoneyMovementRequest:
+      type: object
+      required: [amountMinor]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 25000
+        description:
+          type: string
+          maxLength: 255
+
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          description: Amount in minor units of the currency (kobo, cents)
+          example: 25000
+        currency:
+          type: string
+          example: NGN
+
+    Account:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        ownerReference: { type: string }
+        currency: { type: string }
+        balanceMinor: { type: integer, format: int64 }
+        status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer, format: int64 }
+
+    Movement:
+      type: object
+      properties:
+        transactionId: { type: string, format: uuid }
+        type: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER] }
+        sourceAccountId: { type: [string, 'null'], format: uuid }
+        targetAccountId: { type: [string, 'null'], format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        description: { type: [string, 'null'] }
+        occurredAt: { type: string, format: date-time }
+        replayed: { type: boolean }
+        sourceBalanceAfter: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
+        targetBalanceAfter: { oneOf: [{ $ref: '#/components/schemas/Money' }, { type: 'null' }] }
+
+    Entry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        transactionId: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        direction: { type: string, enum: [DEBIT, CREDIT] }
+        amount: { $ref: '#/components/schemas/Money' }
+        occurredAt: { type: string, format: date-time }
+
+    Transaction:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [DEPOSIT, WITHDRAWAL, TRANSFER] }
+        sourceAccountId: { type: [string, 'null'], format: uuid }
+        targetAccountId: { type: [string, 'null'], format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        description: { type: [string, 'null'] }
+        idempotencyKey: { type: string }
+        occurredAt: { type: string, format: date-time }
+        entries: { type: array, items: { $ref: '#/components/schemas/Entry' } }
+
+    Reconciliation:
+      type: object
+      properties:
+        accountId: { type: string, format: uuid }
+        storedBalance: { $ref: '#/components/schemas/Money' }
+        ledgerBalance: { $ref: '#/components/schemas/Money' }
+        entryCount: { type: integer, format: int64 }
+        balanced: { type: boolean }
+        checkedAt: { type: string, format: date-time }
+
+    Problem:
+      type: object
+      description: RFC 9457 problem document with a stable `code` property
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code:
+          type: string
+          description: Stable, machine-readable error code
+          example: INSUFFICIENT_FUNDS
+        traceId:
+          type: string
+          description: Correlation id, also returned in the X-Correlation-Id header
+        errors:
+          type: array
+          description: Field-level details for VALIDATION_FAILED
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }

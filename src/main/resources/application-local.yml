@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# Local / demo profile: in-memory H2 in PostgreSQL compatibility mode and a
+# throw-away signing secret. Never enable this profile outside a laptop.
+#   ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+# ---------------------------------------------------------------------------
+spring:
+  datasource:
+    url: "jdbc:h2:mem:ledger;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE"
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+app:
+  security:
+    jwt:
+      hmac-secret: "local-development-only-secret-change-me-32-bytes"
+      issuer: helios-identity
+
+logging:
+  level:
+    com.helios.ledger: DEBUG
