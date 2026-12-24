@@ -22,6 +22,8 @@ import com.helios.ledger.domain.model.TransactionType;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -85,6 +87,12 @@ public class FundsApplicationService implements FundsUseCase {
 
         Instant now = clock.instant();
         Account account = lockAccount(tenantId, command.accountId());
+        // The first lookup can race a request holding this account lock. Recheck after
+        // acquiring it, before applying business rules to an already-committed duplicate.
+        replay = replayIfPresent(tenantId, command.idempotencyKey(), fingerprint);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
         Money amount = Money.ofMinor(command.amountMinor(), account.currency());
         account.credit(amount, now);
 
@@ -108,6 +116,12 @@ public class FundsApplicationService implements FundsUseCase {
 
         Instant now = clock.instant();
         Account account = lockAccount(tenantId, command.accountId());
+        // The first lookup can race a request holding this account lock. Recheck after
+        // acquiring it, before applying business rules to an already-committed duplicate.
+        replay = replayIfPresent(tenantId, command.idempotencyKey(), fingerprint);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
         Money amount = Money.ofMinor(command.amountMinor(), account.currency());
         account.debit(amount, now);
 
@@ -135,6 +149,10 @@ public class FundsApplicationService implements FundsUseCase {
 
         Instant now = clock.instant();
         Map<AccountId, Account> locked = lockBoth(tenantId, command.sourceAccountId(), command.targetAccountId());
+        replay = replayIfPresent(tenantId, command.idempotencyKey(), fingerprint);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
         Account source = locked.get(command.sourceAccountId());
         Account target = locked.get(command.targetAccountId());
 
@@ -164,7 +182,16 @@ public class FundsApplicationService implements FundsUseCase {
         }
         transactions.save(transaction);
         outbox.append(eventFor(transaction, debitSide, creditSide, amount));
-        meterRegistry.counter(METRIC_NAME, "type", transaction.type().name(), "outcome", "committed").increment();
+        // Recording before the enclosing transaction commits would count rolled-back writes.
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    meterRegistry.counter(METRIC_NAME, "type", transaction.type().name(),
+                            "outcome", "committed").increment();
+                }
+            });
+        }
         return new MoneyMovementResult(transaction.id(), transaction.type(),
                 transaction.sourceAccountId(), transaction.targetAccountId(), amount, description,
                 transaction.occurredAt(), false,

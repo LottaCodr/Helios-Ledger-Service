@@ -2,6 +2,13 @@
 # Build stage — dependencies are resolved in their own layer so that source
 # changes do not invalidate the dependency cache.
 # ---------------------------------------------------------------------------
+FROM node:22-alpine AS frontend
+WORKDIR /frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm test && npm run build
+
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /workspace
 
@@ -10,6 +17,7 @@ COPY mvnw pom.xml ./
 RUN ./mvnw -B -q dependency:go-offline
 
 COPY src ./src
+COPY --from=frontend /frontend/dist/ ./src/main/resources/static/console/
 RUN ./mvnw -B -q -DskipTests package
 
 # ---------------------------------------------------------------------------

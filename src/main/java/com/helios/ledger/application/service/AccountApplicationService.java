@@ -15,6 +15,7 @@ import com.helios.ledger.domain.model.AccountStatus;
 import com.helios.ledger.domain.model.Money;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.time.Clock;
 
@@ -70,6 +71,7 @@ public class AccountApplicationService implements AccountUseCase {
     }
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ReconciliationReport reconcile(AccountId accountId) {
         String tenantId = principalProvider.current().tenantId();
         Account account = accounts.findById(tenantId, accountId)

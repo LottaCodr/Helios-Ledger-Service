@@ -1,6 +1,7 @@
 # Helios Ledger Service
 
-A production-shaped **double-entry ledger and money-movement API** in Java 21 / Spring Boot.
+A **ledger and money-movement API** in Java 21 / Spring Boot. Transfers have two journal legs;
+deposits and withdrawals currently have one, so this is not yet a fully balanced general ledger.
 It is deliberately narrow: accounts, deposits, withdrawals, transfers, a journal you can query and
 reconcile, and the failure semantics that keep money correct when requests are retried, duplicated or
 run concurrently.
@@ -110,7 +111,7 @@ the constraint is the thing that survives a rogue script.
 - frozen means *money may come in, not go out* — a compliance hold, not a dead account
 - `GET /api/v1/accounts/{id}/reconciliation` compares the stored balance with the journal
 
-**Money movement** (all idempotent, all double-entry)
+**Money movement** (idempotency keys required; only transfers currently have two journal legs)
 - `POST /api/v1/accounts/{id}/deposits`, `.../withdrawals`, `POST /api/v1/transfers`
 - mandatory `Idempotency-Key`; replay returns the original transaction with `Idempotency-Replayed: true`
 - re-using a key with a different intent → `409 IDEMPOTENCY_KEY_REUSED` (never a silent replay)
@@ -210,11 +211,11 @@ docker compose up --build        # service on :8080, postgres on :5432
 | Variable | Default | Notes |
 |---|---|---|
 | `DB_URL` | `jdbc:postgresql://localhost:5432/ledger` | |
-| `DB_USERNAME` / `DB_PASSWORD` | `ledger` / `ledger` | Use a secret manager in production |
+| `DB_USERNAME` / `DB_PASSWORD` | `ledger` / *(required)* | Inject the password from a secret manager; local Compose supplies a development-only value |
 | `DB_POOL_SIZE` | `10` | Must exceed peak concurrent movements per instance (row locks hold a connection) |
 | `JWT_HMAC_SECRET` | *(none — start-up fails)* | ≥ 32 bytes; required, deliberately no fallback |
 | `JWT_ISSUER` | `helios-identity` | Validated on every token |
-| `OUTBOX_RELAY_ENABLED` | `true` | Turn off for read-only replicas |
+| `OUTBOX_RELAY_ENABLED` | `false` | Default publisher only logs; enable it only for local development until durable delivery is configured |
 
 ## 7. Test strategy
 
@@ -224,12 +225,12 @@ docker compose up --build        # service on :8080, postgres on :5432
 | Application (`FundsApplicationServiceTest`) | 8 | use cases against stateful fakes: double-entry legs, idempotent replay, key abuse, tenant isolation, "nothing persisted on failure" |
 | Architecture (`HexagonalArchitectureTest`) | 7 | the dependency rules cannot erode |
 | HTTP (`AccountAndJournalApiTest`, `MoneyMovementApiTest`) | 19 | the real contract: status codes, problem documents, scopes, 401/403/404/409/400, replay header, pagination envelope |
-| Concurrency (`ConcurrentMovementTest`) | 2 | 20 simultaneous withdrawals never overdraw (exactly 10 of 20 succeed); opposite transfers do not deadlock; money is conserved |
-| Outbox (`OutboxRelayTest`) | 1 | the event is written in the movement transaction and published exactly once |
+| Concurrency (`ConcurrentMovementTest`) | 3 | Parallel withdrawal, duplicate-key replay, and opposite-transfer scenarios |
+| Outbox (`OutboxRelayTest`) | 1 | the event is written in the movement transaction and the test relay marks it published |
 
-API tests run against the **production Flyway migrations** on H2 in PostgreSQL mode, with
-`ddl-auto: validate` — so a schema/code mismatch fails the build. Each test uses its own tenant, so
-tests are independent and parallel-safe.
+API tests run against the **production Flyway migrations** on H2 in PostgreSQL mode by default.
+CI also runs the suite with PostgreSQL 17; `ddl-auto: validate` checks the schema in both cases.
+Each test uses its own tenant. The PostgreSQL job has been configured but must pass before release.
 
 ## 8. Deliberately out of scope (and what I would do next)
 
@@ -272,3 +273,63 @@ scripts/mint-token.sh            dev HS256 token for manual testing
 src/main/resources/db/migration  Flyway schema (the database contract)
 src/main/resources/static/openapi.yaml  HTTP contract
 ```
+
+## Operator console
+
+The repository includes a **read-only** React/Vite console for listing accounts, inspecting
+account journal entries and transaction details, and running the existing internal balance check.
+It does not create accounts or initiate transfers. It shows only data returned by the API and
+requires a bearer token with `ledger:read` scope. Tokens are kept in memory only; refreshing or
+disconnecting clears the token. Use trusted devices and HTTPS when deploying the console.
+
+For local development, start the ledger API as described above, then in another terminal run:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Open the Vite URL under `/console/`. Requests to `/api` are proxied to
+`http://127.0.0.1:8080` by default; set `LEDGER_API_ORIGIN` when starting Vite to change the
+server-side proxy target. The browser uses same-origin relative API paths, not localhost. Vite's
+host allowlist is open for local preview environments; restrict network access to the development
+server. For a local token, follow the existing `scripts/mint-token.sh` instructions and paste its
+output into the console. Do not use the local development signing secret in production.
+
+`npm test` checks formatting and API utilities; `npm run build` builds static assets in
+`frontend/dist`. The Docker build embeds these assets into Spring Boot at `/console/`. A plain Maven
+build does not build the frontend: to embed it without Docker, run `npm ci && npm run build` in
+`frontend`, then copy the contents of `frontend/dist/` to
+`src/main/resources/static/console/` before packaging. Do not commit those generated assets.
+The console files are public, while every ledger API request is still authenticated and authorized
+by Spring Security. The reconciliation view is an internal balance-versus-journal comparison,
+not external bank reconciliation. Its account and journal reads use a repeatable-read transaction.
+
+### Current production limitations and rollout
+
+The default outbox relay is disabled: the only included publisher writes to logs, so enabling it
+marks events as published without delivering them to a durable downstream system. Existing events
+previously marked published by that publisher cannot be assumed delivered; inventory and reconcile
+them with downstream consumers before any replay. Do not automatically reset publication state.
+
+Idempotency is rechecked after account locks, preventing a concurrent duplicate on the same accounts
+from failing only because the first request consumed the available balance. Different-account
+requests with the same key can still race, and replayed responses do not include the original
+post-movement balances. The unique constraint prevents both conflicting journal records from
+committing, but this is not a complete key-reservation and response-replay implementation.
+
+For existing ledger data, **do not rewrite or backfill financial history automatically**. A
+production rollout of balanced clearing accounts needs an agreed chart of accounts, ownership of
+external settlement and opening balances, a verified historical mapping, reconciliation, an
+approved migration, backup/restore and rollback plans. A practical target is per-tenant, per-currency
+clearing accounts with balanced entries for new external movements and explicitly linked migration
+entries; this gives every movement a counterparty without inventing an external bank balance.
+Independent accounting review and reconciliation must precede activation. Until then, the existing
+single-sided external movements remain unchanged.
+
+Recommended integrations are standards-based OIDC authorization-code flow with PKCE and JWKS
+validation for production identity, and a transactional outbox feeding a durable broker via CDC
+or an appropriately leased relay, with event IDs and idempotent consumers. These need an actual
+issuer, client registration, broker, operational ownership, and deployment secrets; none are
+configured by this repository. The current token-entry UI and logging publisher are not substitutes.

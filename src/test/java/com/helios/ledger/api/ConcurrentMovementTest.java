@@ -74,6 +74,28 @@ class ConcurrentMovementTest extends ApiIntegrationTest {
     }
 
     @Test
+    @DisplayName("concurrent duplicate withdrawals replay instead of failing on the depleted balance")
+    void concurrentDuplicateWithdrawalReplays() throws Exception {
+        String accountId = openAccount();
+        deposit(accountId, 50_000, "duplicate-seed-1");
+        AtomicInteger committed = new AtomicInteger();
+        AtomicInteger replayed = new AtomicInteger();
+        runConcurrently(THREADS, index -> () -> {
+            var result = fundsUseCase.withdraw(new WithdrawalCommand(
+                    com.helios.ledger.domain.model.AccountId.of(java.util.UUID.fromString(accountId)),
+                    50_000, "duplicate-withdrawal-1", null));
+            if (result.replayed()) replayed.incrementAndGet();
+            else committed.incrementAndGet();
+            return null;
+        });
+        assertThat(committed.get()).isEqualTo(1);
+        assertThat(replayed.get()).isEqualTo(THREADS - 1);
+        assertThat(api.get("/api/v1/accounts/" + accountId).json().path("balanceMinor").asLong()).isZero();
+        assertThat(api.get("/api/v1/accounts/" + accountId + "/entries?size=100")
+                .json().path("totalElements").asLong()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("opposite transfers between the same accounts do not deadlock")
     void oppositeTransfersDoNotDeadlock() throws Exception {
         String first = openAccount();
