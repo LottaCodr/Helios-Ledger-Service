@@ -47,6 +47,8 @@ class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .requestMatchers("/openapi.yaml", "/openapi.json").permitAll()
+                        // The static console contains no credentials; its API calls remain authenticated.
+                        .requestMatchers("/console", "/console/", "/console/**").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter))

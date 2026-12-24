@@ -9,7 +9,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/ledger}
     username: ${DB_USERNAME:ledger}
-    password: ${DB_PASSWORD:ledger}
+    password: ${DB_PASSWORD}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:10}
       pool-name: ledger-pool
@@ -70,7 +70,7 @@ app:
       issuer: ${JWT_ISSUER:helios-identity}
       tenant-claim: tenant_id
   outbox:
-    relay-enabled: ${OUTBOX_RELAY_ENABLED:true}
+    relay-enabled: ${OUTBOX_RELAY_ENABLED:false}
     poll-interval-ms: 2000
     batch-size: 50
   api:

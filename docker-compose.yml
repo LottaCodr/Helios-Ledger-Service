@@ -27,6 +27,7 @@ services:
       # Never use this secret outside a laptop; inject it from a secret manager in production.
       JWT_HMAC_SECRET: local-development-only-secret-change-me-32-bytes
       JWT_ISSUER: helios-identity
+      OUTBOX_RELAY_ENABLED: "true" # local logging publisher, not durable event delivery
     ports:
       - "8080:8080"
     healthcheck:

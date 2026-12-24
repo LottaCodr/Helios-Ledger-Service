@@ -2,10 +2,10 @@
 # migrations and the same Hibernate schema validation run as in production.
 spring:
   datasource:
-    url: "jdbc:h2:mem:ledgertest;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;LOCK_TIMEOUT=20000"
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    url: "${TEST_DB_URL:jdbc:h2:mem:ledgertest;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;LOCK_TIMEOUT=20000}"
+    driver-class-name: ${TEST_DB_DRIVER:org.h2.Driver}
+    username: ${TEST_DB_USERNAME:sa}
+    password: ${TEST_DB_PASSWORD:}
     hikari:
       maximum-pool-size: 24
   jpa:
