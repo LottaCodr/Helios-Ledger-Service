@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { formatMoney, formatDate } from './api.js';
+import { formatMoney, formatDate, isSafeTokenOrigin } from './api.js';
 import { parse, parseNumberAndBigInt } from 'lossless-json';
 test('formats large amounts without losing precision', () => {
   const data = parse('{"amountMinor":9223372036854775807}', null, parseNumberAndBigInt);
@@ -34,4 +34,12 @@ test('API presents permission errors without exposing response details', async (
     globalThis.fetch = async () => new Response('{}', { status: 403 });
     await assert.rejects(get('/accounts', 'test-token'), /does not have permission/);
   } finally { globalThis.fetch = original; }
+});
+
+test('only accepts HTTPS or loopback HTTP for bearer token entry', () => {
+  assert.equal(isSafeTokenOrigin({ protocol: 'https:', hostname: 'example.com' }), true);
+  assert.equal(isSafeTokenOrigin({ protocol: 'http:', hostname: 'localhost' }), true);
+  assert.equal(isSafeTokenOrigin({ protocol: 'http:', hostname: '127.0.0.1' }), true);
+  assert.equal(isSafeTokenOrigin({ protocol: 'http:', hostname: 'example.com' }), false);
+  assert.equal(isSafeTokenOrigin({ protocol: 'file:', hostname: '' }), false);
 });

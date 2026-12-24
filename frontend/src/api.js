@@ -1,7 +1,7 @@
 import { parse, parseNumberAndBigInt } from 'lossless-json';
 
 export async function get(path, token, signal) {
-  const response = await fetch(`/api/v1${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal });
+  const response = await fetch(`/api/v1${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store', credentials: 'omit', redirect: 'error', signal });
   const text = await response.text();
   let body;
   try { body = text ? parse(text, null, parseNumberAndBigInt) : null; } catch { body = null; }
@@ -32,3 +32,9 @@ export function formatDate(value) {
   return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hourCycle: 'h23' }).format(new Date(value)) + ' UTC';
 }
 export const shortId = (value) => value ? `${value.slice(0, 8)}…${value.slice(-4)}` : '—';
+
+// HTTP is permitted only for loopback development; all other hosts need HTTPS.
+export function isSafeTokenOrigin(location) {
+  return location.protocol === 'https:' ||
+    (location.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname));
+}
